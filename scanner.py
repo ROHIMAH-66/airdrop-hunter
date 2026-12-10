@@ -18,21 +18,23 @@ SOURCES = {
 
 SEEN_FILE = "seen.json"
 
-POSITIVE_WORDS = [
-    "airdrop", "testnet", "incentivized testnet",
-    "retroactive", "quest", "points program",
-    "points campaign", "waitlist", "faucet",
-    "no deposit", "free rewards", "community rewards",
-    "early access", "rewards campaign"
+FREE_WORDS = [
+    "airdrop", "free airdrop", "no deposit",
+    "testnet", "incentivized testnet",
+    "retroactive", "quest", "points",
+    "waitlist", "faucet", "early access",
+    "community rewards", "rewards campaign",
+    "galxe", "layer3", "zealy", "taskon",
+    "potential airdrop", "points campaign"
 ]
 
 PAID_WORDS = [
     "deposit required", "minimum deposit",
     "must deposit", "deposit to qualify",
-    "buy token to qualify", "purchase required",
-    "mandatory staking", "pay to participate",
-    "trading volume required", "paid subscription",
-    "trade to qualify", "stake to qualify"
+    "purchase required", "mandatory staking",
+    "pay to participate", "paid subscription",
+    "trading volume required", "trade to qualify",
+    "stake to qualify"
 ]
 
 DANGER_WORDS = [
@@ -70,10 +72,11 @@ def get_field(item, field):
 def get_link(item):
     for child in item:
         if child.tag.split("}")[-1] == "link":
-            href = child.attrib.get("href")
-            if href:
-                return href.strip()
-            return (child.text or "").strip()
+            return (
+                child.attrib.get("href")
+                or child.text
+                or ""
+            ).strip()
     return ""
 
 
@@ -90,15 +93,15 @@ def classify(text):
     t = text.lower()
 
     if any(word in t for word in DANGER_WORDS):
-        return "BLOCK", "Indikasi permintaan berbahaya"
+        return "DIBLOKIR", "Indikasi berbahaya"
 
     if any(word in t for word in PAID_WORDS):
-        return "BLOCK", "Ada indikasi syarat deposit, trading, atau staking"
+        return "BERBAYAR", "Ada indikasi syarat pembayaran"
 
-    if any(word in t for word in POSITIVE_WORDS):
-        return "CANDIDATE", "Ada indikasi peluang airdrop atau aktivitas awal"
+    if any(word in t for word in FREE_WORDS):
+        return "KANDIDAT GRATIS", "Cocok dengan filter peluang awal"
 
-    return "SKIP", "Tidak cocok dengan filter airdrop gratis"
+    return "LAINNYA", "Tidak cocok dengan filter"
 
 
 def get_chain(text):
@@ -126,6 +129,7 @@ def get_category(text):
         return "QUEST / TASK"
     if "airdrop" in t:
         return "AIRDROP"
+
     return "PROJECT AWAL"
 
 
@@ -146,9 +150,7 @@ def send_message(message):
     result = response.json()
 
     if not result.get("ok"):
-        raise RuntimeError(
-            result.get("description", "Telegram menolak pesan")
-        )
+        raise RuntimeError(result.get("description"))
 
     return True
 
@@ -158,9 +160,12 @@ def scan():
     updated = set(seen)
 
     total = 0
-    new_articles = 0
+    new_count = 0
     duplicate = 0
-    filtered = 0
+    free_count = 0
+    paid_count = 0
+    blocked_count = 0
+    other_count = 0
     sent = 0
     failed = 0
 
@@ -168,7 +173,7 @@ def scan():
         try:
             response = requests.get(
                 feed,
-                headers={"User-Agent": "AirdropHunterV6/1.0"},
+                headers={"User-Agent": "AirdropHunterV7/1.0"},
                 timeout=30
             )
             response.raise_for_status()
@@ -208,7 +213,7 @@ def scan():
                     duplicate += 1
                     continue
 
-                new_articles += 1
+                new_count += 1
 
                 description = (
                     get_field(item, "description")
@@ -219,26 +224,31 @@ def scan():
 
                 status, reason = classify(content)
 
-                if status == "SKIP":
+                print(f"[{status}] {title}")
+
+                if status == "BERBAYAR":
+                    paid_count += 1
                     updated.add(uid)
-                    filtered += 1
                     continue
 
-                if status == "BLOCK":
+                if status == "DIBLOKIR":
+                    blocked_count += 1
                     updated.add(uid)
-                    filtered += 1
-                    print("DIBLOKIR:", title)
                     continue
 
-                category = get_category(content)
-                chain = get_chain(content)
+                if status == "LAINNYA":
+                    other_count += 1
+                    updated.add(uid)
+                    continue
+
+                free_count += 1
 
                 message = (
-                    "🪂 AIRDROP HUNTER V6\n"
+                    "🪂 AIRDROP HUNTER V7\n"
                     "━━━━━━━━━━━━━━━━\n\n"
                     f"📌 {title}\n\n"
-                    f"📂 Kategori: {category}\n"
-                    f"🌐 Blockchain: {chain}\n"
+                    f"📂 Kategori: {get_category(content)}\n"
+                    f"🌐 Blockchain: {get_chain(content)}\n"
                     "🟢 Status: KANDIDAT GRATIS\n"
                     f"📝 Alasan: {reason}\n\n"
                     "💰 Reward: Belum diverifikasi\n"
@@ -247,10 +257,9 @@ def scan():
                     "🛡 Keamanan: Belum diverifikasi\n\n"
                     f"🔗 Sumber: {source}\n"
                     f"{link}\n\n"
-                    "⚠️ Kandidat, bukan jaminan reward.\n"
-                    "Periksa syarat resmi sebelum ikut.\n"
+                    "⚠️ Periksa persyaratan resmi.\n"
                     "Jangan berikan seed phrase/private key.\n"
-                    "Jangan kirim uang untuk membuka klaim."
+                    "Jangan kirim dana untuk klaim."
                 )
 
                 try:
@@ -269,11 +278,14 @@ def scan():
     with open(SEEN_FILE, "w") as f:
         json.dump(sorted(updated), f, indent=2)
 
-    print("===== AIRDROP HUNTER V6 =====")
+    print("===== AIRDROP HUNTER V7 =====")
     print("Artikel:", total)
-    print("Artikel baru:", new_articles)
+    print("Artikel baru:", new_count)
     print("Duplikat:", duplicate)
-    print("Difilter:", filtered)
+    print("Kandidat gratis:", free_count)
+    print("Peluang berbayar:", paid_count)
+    print("Diblokir:", blocked_count)
+    print("Lainnya:", other_count)
     print("Notifikasi:", sent)
     print("Gagal kirim:", failed)
     print("Riwayat:", len(updated))
@@ -281,3 +293,4 @@ def scan():
 
 if __name__ == "__main__":
     scan()
+    
