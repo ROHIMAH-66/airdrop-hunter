@@ -1,10 +1,11 @@
 
 import os
-import json
 import re
+import json
 import html
 import requests
 import xml.etree.ElementTree as ET
+from urllib.parse import urlparse
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
@@ -16,24 +17,47 @@ SOURCES = {
 
 SEEN_FILE = "seen.json"
 
-PAID_PATTERNS = [
-    r"\bdeposit required\b",
-    r"\bmust deposit\b",
-    r"\bminimum deposit\b",
-    r"\bbuy tokens? to qualify\b",
-    r"\bpurchase tokens? required\b",
-    r"\bmandatory staking\b",
-    r"\bpay to participate\b",
-    r"\btrading volume required\b"
+FREE_WORDS = [
+    "free", "no deposit", "free testnet",
+    "testnet", "retroactive", "quest",
+    "points", "waitlist", "community rewards"
 ]
+
+PAID_WORDS = [
+    "deposit required", "minimum deposit",
+    "must deposit", "buy token to qualify",
+    "purchase required", "mandatory staking",
+    "pay to participate", "trading volume required",
+    "paid subscription required"
+]
+
+DANGER_WORDS = [
+    "seed phrase", "private key",
+    "send crypto to claim", "send funds to claim",
+    "claim fee", "guaranteed profit",
+    "share your recovery phrase"
+]
+
+CHAIN_WORDS = {
+    "Solana": ["solana"],
+    "TON": ["ton blockchain", "ton network"],
+    "Ethereum": ["ethereum"],
+    "Base": ["base network", "base chain"],
+    "Arbitrum": ["arbitrum"],
+    "Optimism": ["optimism"],
+    "Sui": ["sui network"],
+    "BNB Chain": ["bnb chain", "binance smart chain"],
+    "Polygon": ["polygon network"],
+    "Avalanche": ["avalanche"]
+}
 
 def clean(value):
     value = html.unescape(value or "")
     return re.sub(r"<[^>]*>", " ", value).strip()
 
-def get_text(item, name):
+def get_field(item, field):
     for child in item:
-        if child.tag.split("}")[-1] == name:
+        if child.tag.split("}")[-1] == field:
             return clean(child.text)
     return ""
 
@@ -53,6 +77,20 @@ def load_seen():
     except (FileNotFoundError, json.JSONDecodeError):
         return set()
 
+def classify(text):
+    t = text.lower()
+
+    if any(word in t for word in DANGER_WORDS):
+        return "HINDARI", 0, "Indikasi permintaan berbahaya"
+
+    if any(word in t for word in PAID_WORDS):
+        return "HINDARI", 0, "Ada indikasi biaya wajib"
+
+    if any(word in t for word in FREE_WORDS):
+        return "PRIORITAS", 80, "Ada indikasi tugas gratis"
+
+    return "PERIKSA", 40, "Persyaratan belum jelas"
+
 def get_category(text):
     t = text.lower()
 
@@ -66,48 +104,49 @@ def get_category(text):
         return "WAITLIST"
     if any(x in t for x in ["quest", "mission", "task"]):
         return "QUEST / TASK"
-    if any(x in t for x in ["claim", "airdrop"]):
-        return "AIRDROP / CLAIM"
-
-    return "PROJECT BARU"
+    if "claim" in t:
+        return "TOKEN CLAIM"
+    return "AIRDROP / PROJECT"
 
 def get_chain(text):
     t = text.lower()
 
-    chains = {
-        "Solana": ["solana", "sol"],
-        "TON": ["ton blockchain", "ton network"],
-        "Ethereum": ["ethereum", "eth"],
-        "Base": ["base network", "base chain"],
-        "Arbitrum": ["arbitrum"],
-        "Optimism": ["optimism"],
-        "Sui": ["sui network"],
-        "BNB Chain": ["bnb chain", "binance smart chain"]
-    }
-
-    for chain, words in chains.items():
+    for chain, words in CHAIN_WORDS.items():
         if any(word in t for word in words):
             return chain
 
     return "Belum diketahui"
 
-def has_paid_requirement(text):
-    t = text.lower()
-    return any(re.search(pattern, t) for pattern in PAID_PATTERNS)
+def get_deadline(text):
+    patterns = [
+        r"deadline\s*[:\-]?\s*.{0,35}",
+        r"ends?\s*[:\-]?\s*.{0,35}",
+        r"until\s*.{0,30}",
+        r"closing\s*[:\-]?\s*.{0,30}",
+        r"\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+20\d{2}\b",
+        r"\b20\d{2}[-/]\d{1,2}[-/]\d{1,2}\b"
+    ]
 
-def send_telegram(message):
+    for pattern in patterns:
+        match = re.search(pattern, text, re.I)
+        if match:
+            return match.group(0)[:100]
+
+    return "Tidak ditemukan"
+
+def send_message(message):
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
 
-    r = requests.post(
+    response = requests.post(
         url,
         data={
             "chat_id": CHAT_ID,
             "text": message,
             "disable_web_page_preview": True
         },
-        timeout=20
+        timeout=25
     )
-    r.raise_for_status()
+    response.raise_for_status()
 
 def scan():
     seen = load_seen()
@@ -115,13 +154,13 @@ def scan():
 
     total = 0
     sent = 0
-    blocked = 0
+    failed = 0
 
     for source, feed in SOURCES.items():
         try:
             response = requests.get(
                 feed,
-                headers={"User-Agent": "AirdropHunterV3/1.0"},
+                headers={"User-Agent": "AirdropHunterV4/1.0"},
                 timeout=30
             )
             response.raise_for_status()
@@ -129,25 +168,29 @@ def scan():
             root = ET.fromstring(response.content)
 
             items = [
-                element for element in root.iter()
-                if element.tag.split("}")[-1] in ("item", "entry")
+                item for item in root.iter()
+                if item.tag.split("}")[-1] in ("item", "entry")
             ]
+
+            print(source, "artikel:", len(items))
 
             for item in items:
                 total += 1
 
-                title = get_text(item, "title")
+                title = get_field(item, "title")
                 link = get_link(item)
 
                 if not title or not link:
                     continue
 
-                if not link.startswith("https://"):
+                parsed = urlparse(link)
+
+                if parsed.scheme != "https" or not parsed.netloc:
                     continue
 
-                guid = get_text(item, "guid")
+                guid = get_field(item, "guid")
                 if not guid:
-                    guid = get_text(item, "id")
+                    guid = get_field(item, "id")
                 if not guid:
                     guid = link
 
@@ -157,54 +200,63 @@ def scan():
                     continue
 
                 description = (
-                    get_text(item, "description") or
-                    get_text(item, "summary")
+                    get_field(item, "description") or
+                    get_field(item, "summary")
                 )
 
                 content = title + " " + description
 
-                if has_paid_requirement(content):
-                    blocked += 1
-                    updated.add(uid)
-                    continue
-
+                status, score, reason = classify(content)
                 category = get_category(content)
                 chain = get_chain(content)
+                deadline = get_deadline(content)
+
+                if status == "PRIORITAS":
+                    label = "🟢 PRIORITAS"
+                elif status == "HINDARI":
+                    label = "🔴 HINDARI"
+                else:
+                    label = "🟡 PERIKSA"
 
                 message = (
-                    "🪂 AIRDROP HUNTER V3\n"
+                    "🪂 AIRDROP HUNTER V4\n"
                     "━━━━━━━━━━━━━━━━\n\n"
                     f"📌 {title}\n\n"
-                    f"🏷 Kategori: {category}\n"
+                    f"📂 Kategori: {category}\n"
                     f"🌐 Blockchain: {chain}\n"
-                    f"📰 Sumber: {source}\n\n"
-                    "💰 Deposit wajib: Tidak terdeteksi\n"
-                    "🎁 Reward: Belum dikonfirmasi\n"
+                    f"📊 Skor filter: {score}/100\n"
+                    f"🚦 Status: {label}\n"
+                    f"📝 Alasan: {reason}\n"
+                    f"⏳ Deadline: {deadline}\n\n"
+                    "💰 Reward: Belum diverifikasi\n"
                     "💸 Biaya gas: Belum diperiksa\n"
-                    "🛡 Status: PERLU VERIFIKASI\n\n"
-                    f"🔗 INFORMASI:\n{link}\n\n"
-                    "⚠️ Ini kandidat, bukan jaminan reward.\n"
-                    "Periksa website resmi sebelum ikut.\n"
-                    "Jangan berikan seed phrase/private key.\n"
-                    "Jangan kirim crypto untuk klaim hadiah."
+                    "🛡 Keamanan: Belum diverifikasi\n\n"
+                    f"🔗 Sumber: {source}\n{link}\n\n"
+                    "⚠️ Skor bukan jaminan profit.\n"
+                    "Periksa website dan syarat resmi.\n"
+                    "Jangan pernah memberikan seed phrase,\n"
+                    "private key, atau mengirim dana untuk klaim."
                 )
 
-                send_telegram(message)
-
-                updated.add(uid)
-                sent += 1
+                try:
+                    send_message(message)
+                    updated.add(uid)
+                    sent += 1
+                except Exception as error:
+                    failed += 1
+                    print("Telegram error:", error)
 
         except Exception as error:
-            print(f"ERROR {source}: {error}")
+            print("SOURCE ERROR:", source, error)
 
     with open(SEEN_FILE, "w") as f:
         json.dump(sorted(updated), f, indent=2)
 
-    print("=== AIRDROP HUNTER V3 ===")
-    print("Artikel diperiksa:", total)
+    print("===== AIRDROP HUNTER V4 =====")
+    print("Artikel:", total)
     print("Notifikasi:", sent)
-    print("Kandidat berbayar diblokir:", blocked)
-    print("Riwayat tersimpan:", len(updated))
+    print("Gagal kirim:", failed)
+    print("Riwayat:", len(updated))
 
 if __name__ == "__main__":
     scan()
