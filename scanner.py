@@ -12,35 +12,61 @@ CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 SOURCES = {
     "CoinGabbar": "https://www.coingabbar.com/airdrop-rssfeed",
-    "AirdropAlert": "https://airdropalert.com/feed/rssfeed",
-    "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/"
+    "AirdropAlert": "https://airdropalert.com/feed/rssfeed"
 }
 
 SEEN_FILE = "seen.json"
 
-FREE_WORDS = [
-    "airdrop", "free airdrop", "no deposit",
-    "testnet", "incentivized testnet",
-    "retroactive", "quest", "points",
-    "waitlist", "faucet", "early access",
-    "community rewards", "rewards campaign",
-    "galxe", "layer3", "zealy", "taskon",
-    "potential airdrop", "points campaign"
+AIRDROP_WORDS = [
+    "airdrop",
+    "crypto airdrop",
+    "token airdrop",
+    "testnet",
+    "incentivized testnet",
+    "retroactive",
+    "retroactive airdrop",
+    "points campaign",
+    "points program",
+    "reward campaign",
+    "rewards campaign",
+    "community rewards",
+    "token distribution",
+    "token claim",
+    "claim rewards",
+    "claim tokens",
+    "galxe quest",
+    "layer3 quest",
+    "zealy quest",
+    "airdrop eligibility",
+    "snapshot",
+    "farming points",
+    "early user rewards"
 ]
 
 PAID_WORDS = [
-    "deposit required", "minimum deposit",
-    "must deposit", "deposit to qualify",
-    "purchase required", "mandatory staking",
-    "pay to participate", "paid subscription",
-    "trading volume required", "trade to qualify",
+    "deposit required",
+    "minimum deposit",
+    "must deposit",
+    "deposit to qualify",
+    "buy token to qualify",
+    "purchase required",
+    "mandatory staking",
+    "pay to participate",
+    "paid subscription",
+    "trading volume required",
+    "trade to qualify",
     "stake to qualify"
 ]
 
 DANGER_WORDS = [
-    "seed phrase", "private key",
-    "send crypto to claim", "send funds to claim",
-    "share your recovery phrase"
+    "share your seed phrase",
+    "enter your seed phrase",
+    "send your seed phrase",
+    "share your private key",
+    "send your private key",
+    "send crypto to claim",
+    "send funds to claim",
+    "send us crypto to claim"
 ]
 
 CHAIN_WORDS = {
@@ -72,17 +98,17 @@ def get_field(item, field):
 def get_link(item):
     for child in item:
         if child.tag.split("}")[-1] == "link":
-            return (
-                child.attrib.get("href")
-                or child.text
-                or ""
-            ).strip()
+            href = child.attrib.get("href")
+            if href:
+                return href.strip()
+            if child.text:
+                return child.text.strip()
     return ""
 
 
 def load_seen():
     try:
-        with open(SEEN_FILE) as f:
+        with open(SEEN_FILE, encoding="utf-8") as f:
             data = json.load(f)
             return set(data) if isinstance(data, list) else set()
     except (FileNotFoundError, json.JSONDecodeError):
@@ -93,15 +119,15 @@ def classify(text):
     t = text.lower()
 
     if any(word in t for word in DANGER_WORDS):
-        return "DIBLOKIR", "Indikasi berbahaya"
+        return "BLOCK", "Indikasi permintaan informasi rahasia atau transfer dana"
 
     if any(word in t for word in PAID_WORDS):
-        return "BERBAYAR", "Ada indikasi syarat pembayaran"
+        return "PAID", "Ada indikasi persyaratan pembayaran"
 
-    if any(word in t for word in FREE_WORDS):
-        return "KANDIDAT GRATIS", "Cocok dengan filter peluang awal"
+    if any(word in t for word in AIRDROP_WORDS):
+        return "CANDIDATE", "Berkaitan dengan airdrop atau reward crypto"
 
-    return "LAINNYA", "Tidak cocok dengan filter"
+    return "SKIP", "Bukan informasi airdrop"
 
 
 def get_chain(text):
@@ -123,14 +149,14 @@ def get_category(text):
         return "RETROACTIVE"
     if "points" in t:
         return "POINTS"
-    if "waitlist" in t:
-        return "WAITLIST"
-    if any(x in t for x in ["quest", "mission", "task"]):
-        return "QUEST / TASK"
+    if "quest" in t:
+        return "QUEST"
+    if "claim" in t:
+        return "TOKEN CLAIM"
     if "airdrop" in t:
         return "AIRDROP"
 
-    return "PROJECT AWAL"
+    return "REWARD CAMPAIGN"
 
 
 def send_message(message):
@@ -150,7 +176,7 @@ def send_message(message):
     result = response.json()
 
     if not result.get("ok"):
-        raise RuntimeError(result.get("description"))
+        raise RuntimeError(result.get("description", "Telegram error"))
 
     return True
 
@@ -162,10 +188,10 @@ def scan():
     total = 0
     new_count = 0
     duplicate = 0
-    free_count = 0
-    paid_count = 0
-    blocked_count = 0
-    other_count = 0
+    candidates = 0
+    paid = 0
+    blocked = 0
+    skipped = 0
     sent = 0
     failed = 0
 
@@ -173,7 +199,7 @@ def scan():
         try:
             response = requests.get(
                 feed,
-                headers={"User-Agent": "AirdropHunterV7/1.0"},
+                headers={"User-Agent": "AirdropHunterV8/1.0"},
                 timeout=30
             )
             response.raise_for_status()
@@ -209,7 +235,7 @@ def scan():
 
                 uid = source + ":" + guid
 
-                if uid in seen:
+                if uid in updated:
                     duplicate += 1
                     continue
 
@@ -221,45 +247,45 @@ def scan():
                 )
 
                 content = title + " " + description
-
                 status, reason = classify(content)
 
                 print(f"[{status}] {title}")
 
-                if status == "BERBAYAR":
-                    paid_count += 1
+                if status == "BLOCK":
+                    blocked += 1
                     updated.add(uid)
                     continue
 
-                if status == "DIBLOKIR":
-                    blocked_count += 1
+                if status == "PAID":
+                    paid += 1
                     updated.add(uid)
                     continue
 
-                if status == "LAINNYA":
-                    other_count += 1
+                if status == "SKIP":
+                    skipped += 1
                     updated.add(uid)
                     continue
 
-                free_count += 1
+                candidates += 1
 
                 message = (
-                    "🪂 AIRDROP HUNTER V7\n"
+                    "🪂 AIRDROP HUNTER V8\n"
                     "━━━━━━━━━━━━━━━━\n\n"
                     f"📌 {title}\n\n"
                     f"📂 Kategori: {get_category(content)}\n"
                     f"🌐 Blockchain: {get_chain(content)}\n"
-                    "🟢 Status: KANDIDAT GRATIS\n"
+                    "🟢 Status: KANDIDAT AIRDROP\n"
                     f"📝 Alasan: {reason}\n\n"
                     "💰 Reward: Belum diverifikasi\n"
-                    "💸 Deposit: Belum diverifikasi\n"
+                    "💸 Deposit: Perlu cek syarat resmi\n"
                     "⛽ Gas fee: Belum diperiksa\n"
                     "🛡 Keamanan: Belum diverifikasi\n\n"
                     f"🔗 Sumber: {source}\n"
                     f"{link}\n\n"
-                    "⚠️ Periksa persyaratan resmi.\n"
+                    "⚠️ Bukan jaminan reward.\n"
+                    "Periksa persyaratan resmi sebelum ikut.\n"
                     "Jangan berikan seed phrase/private key.\n"
-                    "Jangan kirim dana untuk klaim."
+                    "Jangan transfer dana untuk klaim."
                 )
 
                 try:
@@ -275,17 +301,17 @@ def scan():
         except Exception as error:
             print("SOURCE ERROR:", source, repr(error))
 
-    with open(SEEN_FILE, "w") as f:
+    with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump(sorted(updated), f, indent=2)
 
-    print("===== AIRDROP HUNTER V7 =====")
+    print("===== AIRDROP HUNTER V8 =====")
     print("Artikel:", total)
     print("Artikel baru:", new_count)
     print("Duplikat:", duplicate)
-    print("Kandidat gratis:", free_count)
-    print("Peluang berbayar:", paid_count)
-    print("Diblokir:", blocked_count)
-    print("Lainnya:", other_count)
+    print("Kandidat:", candidates)
+    print("Peluang berbayar:", paid)
+    print("Diblokir:", blocked)
+    print("Tidak relevan:", skipped)
     print("Notifikasi:", sent)
     print("Gagal kirim:", failed)
     print("Riwayat:", len(updated))
