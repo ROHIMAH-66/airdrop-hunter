@@ -16,27 +16,35 @@ SOURCES = {
 
 SEEN_FILE = "seen.json"
 
-FREE_WORDS = [
-    "free", "no deposit", "testnet", "quest",
-    "waitlist", "social tasks", "points",
-    "retroactive", "community rewards"
+PAID_PATTERNS = [
+    r"\bdeposit required\b",
+    r"\bmust deposit\b",
+    r"\bminimum deposit\b",
+    r"\bbuy tokens? to qualify\b",
+    r"\bpurchase tokens? required\b",
+    r"\bmandatory staking\b",
+    r"\bpay to participate\b",
+    r"\btrading volume required\b"
 ]
 
-PAID_WORDS = [
-    "deposit required", "buy token", "stake required",
-    "trading required", "trade volume",
-    "purchase required", "minimum investment",
-    "pay to participate"
-]
+def clean(value):
+    value = html.unescape(value or "")
+    return re.sub(r"<[^>]*>", " ", value).strip()
 
-def send_message(message):
-    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    r = requests.post(url, data={
-        "chat_id": CHAT_ID,
-        "text": message,
-        "disable_web_page_preview": True
-    }, timeout=20)
-    r.raise_for_status()
+def get_text(item, name):
+    for child in item:
+        if child.tag.split("}")[-1] == name:
+            return clean(child.text)
+    return ""
+
+def get_link(item):
+    for child in item:
+        if child.tag.split("}")[-1] == "link":
+            href = child.attrib.get("href")
+            if href:
+                return href.strip()
+            return (child.text or "").strip()
+    return ""
 
 def load_seen():
     try:
@@ -45,123 +53,144 @@ def load_seen():
     except (FileNotFoundError, json.JSONDecodeError):
         return set()
 
-def clean(text):
-    text = html.unescape(text or "")
-    return re.sub(r"<[^>]*>", " ", text).strip()
+def get_category(text):
+    t = text.lower()
 
-def classify(content):
-    text = content.lower()
+    if "testnet" in t:
+        return "TESTNET"
+    if "retroactive" in t:
+        return "RETROACTIVE"
+    if "points" in t:
+        return "POINTS"
+    if "waitlist" in t:
+        return "WAITLIST"
+    if any(x in t for x in ["quest", "mission", "task"]):
+        return "QUEST / TASK"
+    if any(x in t for x in ["claim", "airdrop"]):
+        return "AIRDROP / CLAIM"
 
-    if any(word in text for word in PAID_WORDS):
-        return "MODAL / BERBAYAR", 0
+    return "PROJECT BARU"
 
-    if "testnet" in text:
-        return "TESTNET", 90
+def get_chain(text):
+    t = text.lower()
 
-    if "retroactive" in text:
-        return "RETROACTIVE", 85
+    chains = {
+        "Solana": ["solana", "sol"],
+        "TON": ["ton blockchain", "ton network"],
+        "Ethereum": ["ethereum", "eth"],
+        "Base": ["base network", "base chain"],
+        "Arbitrum": ["arbitrum"],
+        "Optimism": ["optimism"],
+        "Sui": ["sui network"],
+        "BNB Chain": ["bnb chain", "binance smart chain"]
+    }
 
-    if "points" in text:
-        return "POINTS", 75
+    for chain, words in chains.items():
+        if any(word in t for word in words):
+            return chain
 
-    if "waitlist" in text:
-        return "WAITLIST", 70
+    return "Belum diketahui"
 
-    if any(word in text for word in FREE_WORDS):
-        return "FREE TASK CANDIDATE", 65
+def has_paid_requirement(text):
+    t = text.lower()
+    return any(re.search(pattern, t) for pattern in PAID_PATTERNS)
 
-    return "PERLU DITINJAU", 0
+def send_telegram(message):
+    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+
+    r = requests.post(
+        url,
+        data={
+            "chat_id": CHAT_ID,
+            "text": message,
+            "disable_web_page_preview": True
+        },
+        timeout=20
+    )
+    r.raise_for_status()
 
 def scan():
     seen = load_seen()
     updated = set(seen)
+
     total = 0
     sent = 0
+    blocked = 0
 
-    for source, feed_url in SOURCES.items():
+    for source, feed in SOURCES.items():
         try:
             response = requests.get(
-                feed_url,
-                headers={"User-Agent": "AirdropHunter/2.0"},
-                timeout=25
+                feed,
+                headers={"User-Agent": "AirdropHunterV3/1.0"},
+                timeout=30
             )
             response.raise_for_status()
 
             root = ET.fromstring(response.content)
 
-            items = root.findall(".//item")
-
-            if not items:
-                items = root.findall(
-                    ".//{http://www.w3.org/2005/Atom}entry"
-                )
+            items = [
+                element for element in root.iter()
+                if element.tag.split("}")[-1] in ("item", "entry")
+            ]
 
             for item in items:
                 total += 1
 
-                title = clean(
-                    item.findtext("title") or
-                    item.findtext("{http://www.w3.org/2005/Atom}title")
-                )
-
-                link = (
-                    item.findtext("link") or
-                    item.findtext("{http://www.w3.org/2005/Atom}link")
-                )
+                title = get_text(item, "title")
+                link = get_link(item)
 
                 if not title or not link:
                     continue
 
-                if isinstance(link, str):
-                    link = link.strip()
-                else:
-                    link = link.attrib.get("href", "")
-
                 if not link.startswith("https://"):
                     continue
 
-                guid = (
-                    item.findtext("guid") or
-                    item.findtext(
-                        "{http://www.w3.org/2005/Atom}id"
-                    ) or link
-                )
+                guid = get_text(item, "guid")
+                if not guid:
+                    guid = get_text(item, "id")
+                if not guid:
+                    guid = link
 
                 uid = source + ":" + guid
 
                 if uid in seen:
                     continue
 
-                description = clean(
-                    item.findtext("description") or
-                    item.findtext(
-                        "{http://www.w3.org/2005/Atom}summary"
-                    )
+                description = (
+                    get_text(item, "description") or
+                    get_text(item, "summary")
                 )
 
                 content = title + " " + description
-                category, score = classify(content)
 
-                if score == 0:
+                if has_paid_requirement(content):
+                    blocked += 1
+                    updated.add(uid)
                     continue
 
+                category = get_category(content)
+                chain = get_chain(content)
+
                 message = (
-                    "🪂 AIRDROP HUNTER V2\n"
+                    "🪂 AIRDROP HUNTER V3\n"
                     "━━━━━━━━━━━━━━━━\n\n"
                     f"📌 {title}\n\n"
                     f"🏷 Kategori: {category}\n"
-                    f"⭐ Skor awal: {score}/100\n"
+                    f"🌐 Blockchain: {chain}\n"
                     f"📰 Sumber: {source}\n\n"
-                    "💰 Modal: Belum terverifikasi\n"
-                    "🎁 Reward: Belum terverifikasi\n"
-                    "🛡 Keamanan: Perlu pemeriksaan manual\n\n"
-                    f"🔗 INFO:\n{link}\n\n"
-                    "⚠️ Skor bukan jaminan profit.\n"
+                    "💰 Deposit wajib: Tidak terdeteksi\n"
+                    "🎁 Reward: Belum dikonfirmasi\n"
+                    "💸 Biaya gas: Belum diperiksa\n"
+                    "🛡 Status: PERLU VERIFIKASI\n\n"
+                    f"🔗 INFORMASI:\n{link}\n\n"
+                    "⚠️ Ini kandidat, bukan jaminan reward.\n"
+                    "Periksa website resmi sebelum ikut.\n"
                     "Jangan berikan seed phrase/private key.\n"
-                    "Jangan deposit hanya demi airdrop."
+                    "Jangan kirim crypto untuk klaim hadiah."
                 )
 
-                send_message(message)
+                send_telegram(message)
+
                 updated.add(uid)
                 sent += 1
 
@@ -171,10 +200,12 @@ def scan():
     with open(SEEN_FILE, "w") as f:
         json.dump(sorted(updated), f, indent=2)
 
-    print("AIRDROP HUNTER V2")
+    print("=== AIRDROP HUNTER V3 ===")
     print("Artikel diperiksa:", total)
-    print("Notifikasi baru:", sent)
+    print("Notifikasi:", sent)
+    print("Kandidat berbayar diblokir:", blocked)
+    print("Riwayat tersimpan:", len(updated))
 
 if __name__ == "__main__":
     scan()
-                
+    
