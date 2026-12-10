@@ -21,7 +21,7 @@ SEEN_FILE = "seen.json"
 AIRDROP_WORDS = [
     "airdrop", "crypto airdrop", "token airdrop",
     "testnet", "incentivized testnet", "retroactive",
-    "points campaign", "points program",
+    "points campaign", "points program", "points",
     "reward campaign", "rewards campaign",
     "community rewards", "token distribution",
     "token claim", "claim rewards", "claim tokens",
@@ -60,7 +60,9 @@ PAID_PATTERNS = [
     r"futures trading required",
     r"open a leveraged position",
     r"minimum trading volume",
-    r"hold .* token to qualify"
+    r"hold .{0,40} token to qualify",
+    r"swap to qualify",
+    r"trading activity required"
 ]
 
 FREE_PATTERNS = [
@@ -113,64 +115,55 @@ def get_link(item):
 
 def load_seen():
     try:
-        with open(SEEN_FILE, encoding="utf-8") as f:
-            data = json.load(f)
+        with open(SEEN_FILE, encoding="utf-8") as file:
+            data = json.load(file)
             return set(data) if isinstance(data, list) else set()
     except (FileNotFoundError, json.JSONDecodeError):
         return set()
 
 
 def classify(text):
-    t = text.lower()
+    text_lower = text.lower()
 
-    # Bersihkan frasa negatif agar "no deposit required"
-    # tidak salah dibaca sebagai syarat deposit.
-    checked = re.sub(
-        r"\b(?:no|without|not required|does not require)\s+"
-        r"(?:any\s+)?(?:deposit|staking|purchase|payment|trading)\b",
-        "",
-        t
-    )
-
-    if any(re.search(p, t) for p in DANGER_PATTERNS):
+    if any(re.search(pattern, text_lower) for pattern in DANGER_PATTERNS):
         return "BLOCK", "Indikasi permintaan data rahasia atau transfer dana"
 
-    if any(re.search(p, checked) for p in PAID_PATTERNS):
+    if any(re.search(pattern, text_lower) for pattern in PAID_PATTERNS):
         return "PAID", "Ada indikasi syarat modal, deposit, staking, atau trading"
 
-    if any(re.search(p, t) for p in FREE_PATTERNS):
-        return "FREE", "Artikel menyebut gratis, tetapi syarat resmi belum diverifikasi"
+    if any(re.search(pattern, text_lower) for pattern in FREE_PATTERNS):
+        return "FREE", "Artikel menyebut gratis; syarat resmi belum diverifikasi"
 
-    if any(word in t for word in AIRDROP_WORDS):
+    if any(word in text_lower for word in AIRDROP_WORDS):
         return "UNKNOWN", "Biaya dan persyaratan belum diketahui"
 
     return "SKIP", "Bukan informasi airdrop"
 
 
 def get_chain(text):
-    t = text.lower()
+    text_lower = text.lower()
 
     for chain, words in CHAIN_WORDS.items():
-        if any(word in t for word in words):
+        if any(word in text_lower for word in words):
             return chain
 
     return "Belum diketahui"
 
 
 def get_category(text):
-    t = text.lower()
+    text_lower = text.lower()
 
-    if "testnet" in t:
+    if "testnet" in text_lower:
         return "TESTNET"
-    if "retroactive" in t:
+    if "retroactive" in text_lower:
         return "RETROACTIVE"
-    if "points" in t:
+    if "points" in text_lower:
         return "POINTS"
-    if "quest" in t:
+    if "quest" in text_lower:
         return "QUEST"
-    if "claim" in t:
+    if "claim" in text_lower:
         return "TOKEN CLAIM"
-    if "airdrop" in t:
+    if "airdrop" in text_lower:
         return "AIRDROP"
 
     return "REWARD CAMPAIGN"
@@ -199,10 +192,7 @@ def send_message(message):
 
 
 def scan():
-
-def scan():
-    seen = load_seen()
-    updated = set(seen)
+    updated = set(load_seen())
 
     total = 0
     new_count = 0
@@ -225,7 +215,6 @@ def scan():
             response.raise_for_status()
 
             root = ET.fromstring(response.content)
-
             items = [
                 item for item in root.iter()
                 if item.tag.split("}")[-1] in ("item", "entry")
@@ -235,7 +224,6 @@ def scan():
 
             for item in items:
                 total += 1
-
                 title = get_field(item, "title")
                 link = get_link(item)
 
@@ -243,16 +231,10 @@ def scan():
                     continue
 
                 parsed = urlparse(link)
-
                 if parsed.scheme != "https" or not parsed.netloc:
                     continue
 
-                guid = (
-                    get_field(item, "guid")
-                    or get_field(item, "id")
-                    or link
-                )
-
+                guid = get_field(item, "guid") or get_field(item, "id") or link
                 uid = source + ":" + guid
 
                 if uid in updated:
@@ -264,6 +246,7 @@ def scan():
                 description = (
                     get_field(item, "description")
                     or get_field(item, "summary")
+                    or get_field(item, "content")
                 )
 
                 content = title + " " + description
@@ -290,13 +273,15 @@ def scan():
                     free_count += 1
                     label = "PRIORITAS GRATIS - BELUM TERVERIFIKASI"
                     warning = (
-                        "Periksa biaya gas dan syarat tersembunyi."
+                        "Artikel menyebut gratis. Periksa biaya gas "
+                        "dan semua syarat resmi."
                     )
                 else:
                     unknown_count += 1
                     label = "BELUM TERVERIFIKASI"
                     warning = (
-                        "Jangan berasumsi gratis. Periksa syarat resmi."
+                        "Jangan berasumsi gratis. Periksa syarat resmi "
+                        "sebelum menghubungkan wallet."
                     )
 
                 message = (
@@ -323,7 +308,6 @@ def scan():
                     updated.add(uid)
                     sent += 1
                     print("TERKIRIM:", title)
-
                 except Exception as error:
                     failed += 1
                     print("TELEGRAM ERROR:", repr(error))
@@ -331,8 +315,8 @@ def scan():
         except Exception as error:
             print("SOURCE ERROR:", source, repr(error))
 
-    with open(SEEN_FILE, "w", encoding="utf-8") as f:
-        json.dump(sorted(updated), f, indent=2)
+    with open(SEEN_FILE, "w", encoding="utf-8") as file:
+        json.dump(sorted(updated), file, indent=2)
 
     print("===== AIRDROP HUNTER V10 =====")
     print("Artikel:", total)
@@ -350,139 +334,3 @@ def scan():
 
 if __name__ == "__main__":
     scan()
-    
-    for source, feed in SOURCES.items():
-        try:
-            response = requests.get(
-                feed,
-                headers={"User-Agent": "AirdropHunterV10/1.0"},
-                timeout=30
-            )
-            response.raise_for_status()
-
-            root = ET.fromstring(response.content)
-
-            items = [
-                item for item in root.iter()
-                if item.tag.split("}")[-1] in ("item", "entry")
-            ]
-
-            print(source, "artikel:", len(items))
-
-            for item in items:
-                total += 1
-
-                title = get_field(item, "title")
-                link = get_link(item)
-
-                if not title or not link:
-                    continue
-
-                parsed = urlparse(link)
-
-                if parsed.scheme != "https" or not parsed.netloc:
-                    continue
-
-                guid = (
-                    get_field(item, "guid")
-                    or get_field(item, "id")
-                    or link
-                )
-
-                uid = source + ":" + guid
-
-                if uid in updated:
-                    duplicate += 1
-                    continue
-
-                new_count += 1
-
-                description = (
-                    get_field(item, "description")
-                    or get_field(item, "summary")
-                )
-
-                content = title + " " + description
-                status, reason = classify(content)
-
-                print(f"[{status}] {title}")
-
-                if status == "BLOCK":
-                    blocked += 1
-                    updated.add(uid)
-                    continue
-
-                if status == "PAID":
-                    paid += 1
-                    updated.add(uid)
-                    continue
-
-                if status == "SKIP":
-                    skipped += 1
-                    updated.add(uid)
-                    continue
-
-                if status == "FREE":
-                    free_count += 1
-                    label = "PRIORITAS GRATIS - BELUM TERVERIFIKASI"
-                    warning = (
-                        "Periksa apakah ada biaya gas, syarat tersembunyi, "
-                        "atau kewajiban transaksi."
-                    )
-                else:
-                    unknown_count += 1
-                    label = "BELUM TERVERIFIKASI"
-                    warning = (
-                        "Jangan berasumsi gratis. Periksa seluruh syarat "
-                        "resmi sebelum ikut."
-                    )
-
-                message = (
-                    "🪂 AIRDROP HUNTER V10\n"
-                    "━━━━━━━━━━━━━━━━\n\n"
-                    f"📌 {title}\n\n"
-                    f"📂 Kategori: {get_category(content)}\n"
-                    f"🌐 Blockchain: {get_chain(content)}\n"
-                    f"📍 Status: {label}\n"
-                    f"📝 Alasan: {reason}\n\n"
-                    "💰 Reward: Belum diverifikasi\n"
-                    "💸 Deposit: Belum diverifikasi\n"
-                    "⛽ Gas fee: Belum diperiksa\n"
-                    "🛡 Keamanan: Belum diaudit\n\n"
-                    f"🔗 Sumber: {source}\n"
-                    f"{link}\n\n"
-                    f"⚠️ {warning}\n"
-                    "Jangan berikan seed phrase/private key.\n"
-                    "Jangan transfer dana untuk klaim."
-                )
-
-                try:
-                    send_message(message)
-                    updated.add(uid)
-                    sent += 1
-                    print("TERKIRIM:", title)
-
-                except Exception as error:
-                    failed += 1
-                    print("TELEGRAM ERROR:", repr(error))
-
-    with open(SEEN_FILE, "w", encoding="utf-8") as f:
-        json.dump(sorted(updated), f, indent=2)
-
-    print("===== AIRDROP HUNTER V10 =====")
-    print("Artikel:", total)
-    print("Artikel baru:", new_count)
-    print("Duplikat:", duplicate)
-    print("Prioritas gratis:", free_count)
-    print("Belum terverifikasi:", unknown_count)
-    print("Peluang berbayar:", paid)
-    print("Diblokir:", blocked)
-    print("Tidak relevan:", skipped)
-    print("Notifikasi:", sent)
-    print("Gagal kirim:", failed)
-    print("Riwayat:", len(updated))
-
-
-if __name__ == "__main__":
-    scan()
-        
