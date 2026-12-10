@@ -51,15 +51,18 @@ CHAIN_WORDS = {
     "Avalanche": ["avalanche"]
 }
 
+
 def clean(value):
     value = html.unescape(value or "")
     return re.sub(r"<[^>]*>", " ", value).strip()
 
+
 def get_field(item, field):
     for child in item:
         if child.tag.split("}")[-1] == field:
-            return clean(child.text)
+            return clean("".join(child.itertext()))
     return ""
+
 
 def get_link(item):
     for child in item:
@@ -70,12 +73,14 @@ def get_link(item):
             return (child.text or "").strip()
     return ""
 
+
 def load_seen():
     try:
         with open(SEEN_FILE) as f:
             return set(json.load(f))
     except (FileNotFoundError, json.JSONDecodeError):
         return set()
+
 
 def classify(text):
     t = text.lower()
@@ -90,6 +95,7 @@ def classify(text):
         return "PRIORITAS", 80, "Ada indikasi tugas gratis"
 
     return "PERIKSA", 40, "Persyaratan belum jelas"
+
 
 def get_category(text):
     t = text.lower()
@@ -108,6 +114,7 @@ def get_category(text):
         return "TOKEN CLAIM"
     return "AIRDROP / PROJECT"
 
+
 def get_chain(text):
     t = text.lower()
 
@@ -116,6 +123,7 @@ def get_chain(text):
             return chain
 
     return "Belum diketahui"
+
 
 def get_deadline(text):
     patterns = [
@@ -134,6 +142,7 @@ def get_deadline(text):
 
     return "Tidak ditemukan"
 
+
 def send_message(message):
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
 
@@ -146,7 +155,18 @@ def send_message(message):
         },
         timeout=25
     )
+
     response.raise_for_status()
+
+    result = response.json()
+
+    if not result.get("ok"):
+        raise RuntimeError(
+            result.get("description", "Telegram menolak pesan")
+        )
+
+    return True
+
 
 def scan():
     seen = load_seen()
@@ -155,12 +175,15 @@ def scan():
     total = 0
     sent = 0
     failed = 0
+    duplicate = 0
+    new_articles = 0
+    invalid = 0
 
     for source, feed in SOURCES.items():
         try:
             response = requests.get(
                 feed,
-                headers={"User-Agent": "AirdropHunterV4/1.0"},
+                headers={"User-Agent": "AirdropHunterV5/1.0"},
                 timeout=30
             )
             response.raise_for_status()
@@ -181,11 +204,13 @@ def scan():
                 link = get_link(item)
 
                 if not title or not link:
+                    invalid += 1
                     continue
 
                 parsed = urlparse(link)
 
                 if parsed.scheme != "https" or not parsed.netloc:
+                    invalid += 1
                     continue
 
                 guid = get_field(item, "guid")
@@ -197,7 +222,10 @@ def scan():
                 uid = source + ":" + guid
 
                 if uid in seen:
+                    duplicate += 1
                     continue
+
+                new_articles += 1
 
                 description = (
                     get_field(item, "description") or
@@ -219,7 +247,7 @@ def scan():
                     label = "🟡 PERIKSA"
 
                 message = (
-                    "🪂 AIRDROP HUNTER V4\n"
+                    "🪂 AIRDROP HUNTER V5\n"
                     "━━━━━━━━━━━━━━━━\n\n"
                     f"📌 {title}\n\n"
                     f"📂 Kategori: {category}\n"
@@ -242,22 +270,28 @@ def scan():
                     send_message(message)
                     updated.add(uid)
                     sent += 1
+                    print("TERKIRIM:", title)
+
                 except Exception as error:
                     failed += 1
-                    print("Telegram error:", error)
+                    print("TELEGRAM ERROR:", repr(error))
 
         except Exception as error:
-            print("SOURCE ERROR:", source, error)
+            print("SOURCE ERROR:", source, repr(error))
 
     with open(SEEN_FILE, "w") as f:
         json.dump(sorted(updated), f, indent=2)
 
-    print("===== AIRDROP HUNTER V4 =====")
+    print("===== AIRDROP HUNTER V5 =====")
     print("Artikel:", total)
+    print("Artikel baru:", new_articles)
+    print("Duplikat:", duplicate)
+    print("Artikel tidak valid:", invalid)
     print("Notifikasi:", sent)
     print("Gagal kirim:", failed)
     print("Riwayat:", len(updated))
 
+
 if __name__ == "__main__":
     scan()
-    
+                
