@@ -12,29 +12,32 @@ CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 SOURCES = {
     "CoinGabbar": "https://www.coingabbar.com/airdrop-rssfeed",
-    "AirdropAlert": "https://airdropalert.com/feed/rssfeed"
+    "AirdropAlert": "https://airdropalert.com/feed/rssfeed",
+    "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/"
 }
 
 SEEN_FILE = "seen.json"
 
-FREE_WORDS = [
-    "free", "no deposit", "free testnet",
-    "testnet", "retroactive", "quest",
-    "points", "waitlist", "community rewards"
+POSITIVE_WORDS = [
+    "airdrop", "testnet", "incentivized testnet",
+    "retroactive", "quest", "points program",
+    "points campaign", "waitlist", "faucet",
+    "no deposit", "free rewards", "community rewards",
+    "early access", "rewards campaign"
 ]
 
 PAID_WORDS = [
     "deposit required", "minimum deposit",
-    "must deposit", "buy token to qualify",
-    "purchase required", "mandatory staking",
-    "pay to participate", "trading volume required",
-    "paid subscription required"
+    "must deposit", "deposit to qualify",
+    "buy token to qualify", "purchase required",
+    "mandatory staking", "pay to participate",
+    "trading volume required", "paid subscription",
+    "trade to qualify", "stake to qualify"
 ]
 
 DANGER_WORDS = [
     "seed phrase", "private key",
     "send crypto to claim", "send funds to claim",
-    "claim fee", "guaranteed profit",
     "share your recovery phrase"
 ]
 
@@ -77,7 +80,8 @@ def get_link(item):
 def load_seen():
     try:
         with open(SEEN_FILE) as f:
-            return set(json.load(f))
+            data = json.load(f)
+            return set(data) if isinstance(data, list) else set()
     except (FileNotFoundError, json.JSONDecodeError):
         return set()
 
@@ -86,15 +90,25 @@ def classify(text):
     t = text.lower()
 
     if any(word in t for word in DANGER_WORDS):
-        return "HINDARI", 0, "Indikasi permintaan berbahaya"
+        return "BLOCK", "Indikasi permintaan berbahaya"
 
     if any(word in t for word in PAID_WORDS):
-        return "HINDARI", 0, "Ada indikasi biaya wajib"
+        return "BLOCK", "Ada indikasi syarat deposit, trading, atau staking"
 
-    if any(word in t for word in FREE_WORDS):
-        return "PRIORITAS", 80, "Ada indikasi tugas gratis"
+    if any(word in t for word in POSITIVE_WORDS):
+        return "CANDIDATE", "Ada indikasi peluang airdrop atau aktivitas awal"
 
-    return "PERIKSA", 40, "Persyaratan belum jelas"
+    return "SKIP", "Tidak cocok dengan filter airdrop gratis"
+
+
+def get_chain(text):
+    t = text.lower()
+
+    for chain, words in CHAIN_WORDS.items():
+        if any(word in t for word in words):
+            return chain
+
+    return "Belum diketahui"
 
 
 def get_category(text):
@@ -110,37 +124,9 @@ def get_category(text):
         return "WAITLIST"
     if any(x in t for x in ["quest", "mission", "task"]):
         return "QUEST / TASK"
-    if "claim" in t:
-        return "TOKEN CLAIM"
-    return "AIRDROP / PROJECT"
-
-
-def get_chain(text):
-    t = text.lower()
-
-    for chain, words in CHAIN_WORDS.items():
-        if any(word in t for word in words):
-            return chain
-
-    return "Belum diketahui"
-
-
-def get_deadline(text):
-    patterns = [
-        r"deadline\s*[:\-]?\s*.{0,35}",
-        r"ends?\s*[:\-]?\s*.{0,35}",
-        r"until\s*.{0,30}",
-        r"closing\s*[:\-]?\s*.{0,30}",
-        r"\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+20\d{2}\b",
-        r"\b20\d{2}[-/]\d{1,2}[-/]\d{1,2}\b"
-    ]
-
-    for pattern in patterns:
-        match = re.search(pattern, text, re.I)
-        if match:
-            return match.group(0)[:100]
-
-    return "Tidak ditemukan"
+    if "airdrop" in t:
+        return "AIRDROP"
+    return "PROJECT AWAL"
 
 
 def send_message(message):
@@ -157,7 +143,6 @@ def send_message(message):
     )
 
     response.raise_for_status()
-
     result = response.json()
 
     if not result.get("ok"):
@@ -173,17 +158,17 @@ def scan():
     updated = set(seen)
 
     total = 0
+    new_articles = 0
+    duplicate = 0
+    filtered = 0
     sent = 0
     failed = 0
-    duplicate = 0
-    new_articles = 0
-    invalid = 0
 
     for source, feed in SOURCES.items():
         try:
             response = requests.get(
                 feed,
-                headers={"User-Agent": "AirdropHunterV5/1.0"},
+                headers={"User-Agent": "AirdropHunterV6/1.0"},
                 timeout=30
             )
             response.raise_for_status()
@@ -204,20 +189,18 @@ def scan():
                 link = get_link(item)
 
                 if not title or not link:
-                    invalid += 1
                     continue
 
                 parsed = urlparse(link)
 
                 if parsed.scheme != "https" or not parsed.netloc:
-                    invalid += 1
                     continue
 
-                guid = get_field(item, "guid")
-                if not guid:
-                    guid = get_field(item, "id")
-                if not guid:
-                    guid = link
+                guid = (
+                    get_field(item, "guid")
+                    or get_field(item, "id")
+                    or link
+                )
 
                 uid = source + ":" + guid
 
@@ -228,42 +211,46 @@ def scan():
                 new_articles += 1
 
                 description = (
-                    get_field(item, "description") or
-                    get_field(item, "summary")
+                    get_field(item, "description")
+                    or get_field(item, "summary")
                 )
 
                 content = title + " " + description
 
-                status, score, reason = classify(content)
+                status, reason = classify(content)
+
+                if status == "SKIP":
+                    updated.add(uid)
+                    filtered += 1
+                    continue
+
+                if status == "BLOCK":
+                    updated.add(uid)
+                    filtered += 1
+                    print("DIBLOKIR:", title)
+                    continue
+
                 category = get_category(content)
                 chain = get_chain(content)
-                deadline = get_deadline(content)
-
-                if status == "PRIORITAS":
-                    label = "🟢 PRIORITAS"
-                elif status == "HINDARI":
-                    label = "🔴 HINDARI"
-                else:
-                    label = "🟡 PERIKSA"
 
                 message = (
-                    "🪂 AIRDROP HUNTER V5\n"
+                    "🪂 AIRDROP HUNTER V6\n"
                     "━━━━━━━━━━━━━━━━\n\n"
                     f"📌 {title}\n\n"
                     f"📂 Kategori: {category}\n"
                     f"🌐 Blockchain: {chain}\n"
-                    f"📊 Skor filter: {score}/100\n"
-                    f"🚦 Status: {label}\n"
-                    f"📝 Alasan: {reason}\n"
-                    f"⏳ Deadline: {deadline}\n\n"
+                    "🟢 Status: KANDIDAT GRATIS\n"
+                    f"📝 Alasan: {reason}\n\n"
                     "💰 Reward: Belum diverifikasi\n"
-                    "💸 Biaya gas: Belum diperiksa\n"
+                    "💸 Deposit: Belum diverifikasi\n"
+                    "⛽ Gas fee: Belum diperiksa\n"
                     "🛡 Keamanan: Belum diverifikasi\n\n"
-                    f"🔗 Sumber: {source}\n{link}\n\n"
-                    "⚠️ Skor bukan jaminan profit.\n"
-                    "Periksa website dan syarat resmi.\n"
-                    "Jangan pernah memberikan seed phrase,\n"
-                    "private key, atau mengirim dana untuk klaim."
+                    f"🔗 Sumber: {source}\n"
+                    f"{link}\n\n"
+                    "⚠️ Kandidat, bukan jaminan reward.\n"
+                    "Periksa syarat resmi sebelum ikut.\n"
+                    "Jangan berikan seed phrase/private key.\n"
+                    "Jangan kirim uang untuk membuka klaim."
                 )
 
                 try:
@@ -282,11 +269,11 @@ def scan():
     with open(SEEN_FILE, "w") as f:
         json.dump(sorted(updated), f, indent=2)
 
-    print("===== AIRDROP HUNTER V5 =====")
+    print("===== AIRDROP HUNTER V6 =====")
     print("Artikel:", total)
     print("Artikel baru:", new_articles)
     print("Duplikat:", duplicate)
-    print("Artikel tidak valid:", invalid)
+    print("Difilter:", filtered)
     print("Notifikasi:", sent)
     print("Gagal kirim:", failed)
     print("Riwayat:", len(updated))
@@ -294,4 +281,3 @@ def scan():
 
 if __name__ == "__main__":
     scan()
-                
