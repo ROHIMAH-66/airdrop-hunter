@@ -10,10 +10,13 @@ from urllib.parse import urlparse
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
+
 SOURCES = {
-    "CoinGabbar": "https://www.coingabbar.com/airdrop-rssfeed",
-    "AirdropAlert": "https://airdropalert.com/feed/rssfeed"
+    "CoinGabbar Airdrop": "https://www.coingabbar.com/airdrop-rssfeed",
+    "AirdropAlert": "https://airdropalert.com/feed/rssfeed",
+    "CoinGabbar English": "https://www.coingabbar.com/coinGabbarEnglishCommonRssFeed"
 }
+
 
 SEEN_FILE = "seen.json"
 
