@@ -199,6 +199,8 @@ def send_message(message):
 
 
 def scan():
+
+def scan():
     seen = load_seen()
     updated = set(seen)
 
@@ -213,6 +215,142 @@ def scan():
     sent = 0
     failed = 0
 
+    for source, feed in SOURCES.items():
+        try:
+            response = requests.get(
+                feed,
+                headers={"User-Agent": "AirdropHunterV10/1.0"},
+                timeout=30
+            )
+            response.raise_for_status()
+
+            root = ET.fromstring(response.content)
+
+            items = [
+                item for item in root.iter()
+                if item.tag.split("}")[-1] in ("item", "entry")
+            ]
+
+            print(source, "artikel:", len(items))
+
+            for item in items:
+                total += 1
+
+                title = get_field(item, "title")
+                link = get_link(item)
+
+                if not title or not link:
+                    continue
+
+                parsed = urlparse(link)
+
+                if parsed.scheme != "https" or not parsed.netloc:
+                    continue
+
+                guid = (
+                    get_field(item, "guid")
+                    or get_field(item, "id")
+                    or link
+                )
+
+                uid = source + ":" + guid
+
+                if uid in updated:
+                    duplicate += 1
+                    continue
+
+                new_count += 1
+
+                description = (
+                    get_field(item, "description")
+                    or get_field(item, "summary")
+                )
+
+                content = title + " " + description
+                status, reason = classify(content)
+
+                print(f"[{status}] {title}")
+
+                if status == "BLOCK":
+                    blocked += 1
+                    updated.add(uid)
+                    continue
+
+                if status == "PAID":
+                    paid += 1
+                    updated.add(uid)
+                    continue
+
+                if status == "SKIP":
+                    skipped += 1
+                    updated.add(uid)
+                    continue
+
+                if status == "FREE":
+                    free_count += 1
+                    label = "PRIORITAS GRATIS - BELUM TERVERIFIKASI"
+                    warning = (
+                        "Periksa biaya gas dan syarat tersembunyi."
+                    )
+                else:
+                    unknown_count += 1
+                    label = "BELUM TERVERIFIKASI"
+                    warning = (
+                        "Jangan berasumsi gratis. Periksa syarat resmi."
+                    )
+
+                message = (
+                    "🪂 AIRDROP HUNTER V10\n"
+                    "━━━━━━━━━━━━━━━━\n\n"
+                    f"📌 {title}\n\n"
+                    f"📂 Kategori: {get_category(content)}\n"
+                    f"🌐 Blockchain: {get_chain(content)}\n"
+                    f"📍 Status: {label}\n"
+                    f"📝 Alasan: {reason}\n\n"
+                    "💰 Reward: Belum diverifikasi\n"
+                    "💸 Deposit: Belum diverifikasi\n"
+                    "⛽ Gas fee: Belum diperiksa\n"
+                    "🛡 Keamanan: Belum diaudit\n\n"
+                    f"🔗 Sumber: {source}\n"
+                    f"{link}\n\n"
+                    f"⚠️ {warning}\n"
+                    "Jangan berikan seed phrase/private key.\n"
+                    "Jangan transfer dana untuk klaim."
+                )
+
+                try:
+                    send_message(message)
+                    updated.add(uid)
+                    sent += 1
+                    print("TERKIRIM:", title)
+
+                except Exception as error:
+                    failed += 1
+                    print("TELEGRAM ERROR:", repr(error))
+
+        except Exception as error:
+            print("SOURCE ERROR:", source, repr(error))
+
+    with open(SEEN_FILE, "w", encoding="utf-8") as f:
+        json.dump(sorted(updated), f, indent=2)
+
+    print("===== AIRDROP HUNTER V10 =====")
+    print("Artikel:", total)
+    print("Artikel baru:", new_count)
+    print("Duplikat:", duplicate)
+    print("Prioritas gratis:", free_count)
+    print("Belum terverifikasi:", unknown_count)
+    print("Peluang berbayar:", paid)
+    print("Diblokir:", blocked)
+    print("Tidak relevan:", skipped)
+    print("Notifikasi:", sent)
+    print("Gagal kirim:", failed)
+    print("Riwayat:", len(updated))
+
+
+if __name__ == "__main__":
+    scan()
+    
     for source, feed in SOURCES.items():
         try:
             response = requests.get(
